@@ -46,6 +46,7 @@ import { deliverWebhook } from './webhook';
 import { recordTransaction } from '../monitoring/metrics';
 import type { Payment } from '../db/schema';
 import { parseDecimalUnits } from '../utils/decimal';
+import { appendLedgerEvent } from '../db/queries/ledger';
 
 const REQUIRED_CONFIRMATIONS = 3;
 const POLL_INTERVAL_MS = parseInt(process.env.TRON_POLL_INTERVAL_MS ?? '3000', 10);
@@ -223,6 +224,22 @@ async function checkForIncomingTransfer(payment: Payment): Promise<void> {
   console.log(`[monitor] Payment ${payment.id} detected. Balance: ${balanceStr} USDT. TX: ${txHash || '(lookup pending)'}`);
 
   updatePaymentStatus(payment.id, 'detected', txHash || undefined, 0);
+  appendLedgerEvent({
+    eventType: 'payment.detected',
+    actor: 'monitor',
+    refType: 'payment',
+    refId: payment.id,
+    chain: 'tron',
+    asset: 'USDT',
+    amount: balanceStr,
+    amountUnits: balance.toString(),
+    toAddress: payment.address,
+    txHash: txHash || null,
+    metadata: {
+      amountDue: payment.amount_due,
+      txHashLookup: txHash ? 'resolved' : 'unavailable',
+    },
+  });
   await sponsorIfNeeded(payment.address, payment.id);
 }
 
@@ -321,6 +338,19 @@ async function checkConfirmations(payment: Payment): Promise<void> {
 async function handleConfirmed(payment: Payment): Promise<void> {
   const confirmedAt = new Date().toISOString();
   updatePaymentStatus(payment.id, 'confirmed', undefined, REQUIRED_CONFIRMATIONS);
+  appendLedgerEvent({
+    eventType: 'payment.confirmed',
+    actor: 'monitor',
+    refType: 'payment',
+    refId: payment.id,
+    chain: 'tron',
+    asset: 'USDT',
+    amount: payment.amount_due,
+    amountUnits: parseDecimalUnits(payment.amount_due, 6).toString(),
+    toAddress: payment.address,
+    txHash: payment.tx_hash,
+    metadata: { confirmations: REQUIRED_CONFIRMATIONS },
+  });
 
   console.log(`[monitor] Payment ${payment.id} confirmed. Processing payout...`);
 
@@ -336,6 +366,13 @@ async function handleConfirmed(payment: Payment): Promise<void> {
   if (!developer) {
     console.error(`[monitor] Developer not found for payment ${payment.id}. Cannot forward.`);
     updatePaymentStatus(payment.id, 'failed');
+    appendLedgerEvent({
+      eventType: 'payment.failed',
+      actor: 'monitor',
+      refType: 'payment',
+      refId: payment.id,
+      metadata: { reason: 'developer_not_found' },
+    });
     return;
   }
 
@@ -371,6 +408,20 @@ async function handleTronPayout(
       payment.amount_net,
     );
     updatePaymentStatus(payment.id, 'forwarded', txHash, REQUIRED_CONFIRMATIONS);
+    appendLedgerEvent({
+      eventType: 'payment.forwarded',
+      actor: 'monitor',
+      refType: 'payment',
+      refId: payment.id,
+      chain: 'tron',
+      asset: 'USDT',
+      amount: payment.amount_net,
+      amountUnits: parseDecimalUnits(payment.amount_net, 6).toString(),
+      fromAddress: payment.address,
+      toAddress: developer.receiving_address,
+      txHash,
+      metadata: { payoutChain: 'tron' },
+    });
     console.log(`[monitor] Payment ${payment.id} forwarded on Tron. TX: ${txHash}`);
     const confirmSecs = payment.detected_at
       ? (Date.now() - new Date(payment.detected_at).getTime()) / 1000
@@ -382,6 +433,19 @@ async function handleTronPayout(
   } catch (err) {
     console.error(`[monitor] Tron forwarding failed for payment ${payment.id}:`, err);
     updatePaymentStatus(payment.id, 'failed');
+    appendLedgerEvent({
+      eventType: 'payment.failed',
+      actor: 'monitor',
+      refType: 'payment',
+      refId: payment.id,
+      chain: 'tron',
+      asset: 'USDT',
+      amount: payment.amount_net,
+      amountUnits: parseDecimalUnits(payment.amount_net, 6).toString(),
+      fromAddress: payment.address,
+      toAddress: developer.receiving_address,
+      metadata: { reason: 'tron_forwarding_failed', error: String(err) },
+    });
   }
 }
 
@@ -398,6 +462,13 @@ async function handleBasePayout(
   if (!developer.base_receiving_address) {
     console.error(`[monitor] Developer ${developer.id} payout_chain=base but no base_receiving_address.`);
     updatePaymentStatus(payment.id, 'failed');
+    appendLedgerEvent({
+      eventType: 'payment.failed',
+      actor: 'monitor',
+      refType: 'payment',
+      refId: payment.id,
+      metadata: { reason: 'missing_base_receiving_address', developerId: developer.id },
+    });
     return;
   }
 
@@ -412,10 +483,36 @@ async function handleBasePayout(
 
     // Store orderId in tx_hash field so checkBridgeStatus() can retrieve it.
     updatePaymentStatus(payment.id, 'bridging', orderId, REQUIRED_CONFIRMATIONS);
+    appendLedgerEvent({
+      eventType: 'bridge.initiated',
+      actor: 'monitor',
+      refType: 'payment',
+      refId: payment.id,
+      chain: 'tron->base',
+      asset: 'USDT',
+      amount: payment.amount_net,
+      amountUnits: parseDecimalUnits(payment.amount_net, 6).toString(),
+      fromAddress: hotWalletAddress,
+      toAddress: developer.base_receiving_address,
+      txHash: orderId,
+      metadata: { provider: 'deBridge', payoutChain: 'base' },
+    });
     console.log(`[monitor] Payment ${payment.id} bridging to Base. deBridge orderId: ${orderId}`);
   } catch (err) {
     console.error(`[monitor] Base payout failed for payment ${payment.id}:`, err);
     updatePaymentStatus(payment.id, 'failed');
+    appendLedgerEvent({
+      eventType: 'payment.failed',
+      actor: 'monitor',
+      refType: 'payment',
+      refId: payment.id,
+      chain: 'tron->base',
+      asset: 'USDT',
+      amount: payment.amount_net,
+      amountUnits: parseDecimalUnits(payment.amount_net, 6).toString(),
+      toAddress: developer.base_receiving_address,
+      metadata: { reason: 'base_payout_failed', error: String(err) },
+    });
   }
 }
 
@@ -431,6 +528,34 @@ async function checkBridgeStatus(payment: Payment): Promise<void> {
     const order = await getBridgeOrderStatus(payment.tx_hash);
     if (order.status === 'fulfilled') {
       updatePaymentStatus(payment.id, 'forwarded', payment.tx_hash, REQUIRED_CONFIRMATIONS);
+      appendLedgerEvent({
+        eventType: 'bridge.fulfilled',
+        actor: 'monitor',
+        refType: 'payment',
+        refId: payment.id,
+        chain: 'tron->base',
+        asset: 'USDT',
+        amount: payment.amount_net,
+        amountUnits: parseDecimalUnits(payment.amount_net, 6).toString(),
+        txHash: payment.tx_hash,
+        metadata: {
+          provider: 'deBridge',
+          dstAmount: order.dstAmount ?? null,
+          explorerUrl: order.explorerUrl,
+        },
+      });
+      appendLedgerEvent({
+        eventType: 'payment.forwarded',
+        actor: 'monitor',
+        refType: 'payment',
+        refId: payment.id,
+        chain: 'base',
+        asset: 'USDC',
+        amount: payment.amount_net,
+        amountUnits: parseDecimalUnits(payment.amount_net, 6).toString(),
+        txHash: payment.tx_hash,
+        metadata: { payoutChain: 'base', bridgeStatus: 'fulfilled' },
+      });
       console.log(`[monitor] Payment ${payment.id} bridge fulfilled. orderId: ${payment.tx_hash}`);
       const confirmSecs = payment.detected_at
         ? (Date.now() - new Date(payment.detected_at).getTime()) / 1000
@@ -446,6 +571,18 @@ async function checkBridgeStatus(payment: Payment): Promise<void> {
     } else if (order.status === 'orderCancelled') {
       console.error(`[monitor] Bridge order cancelled for payment ${payment.id}. orderId: ${payment.tx_hash}`);
       updatePaymentStatus(payment.id, 'failed');
+      appendLedgerEvent({
+        eventType: 'payment.failed',
+        actor: 'monitor',
+        refType: 'payment',
+        refId: payment.id,
+        chain: 'tron->base',
+        asset: 'USDT',
+        amount: payment.amount_net,
+        amountUnits: parseDecimalUnits(payment.amount_net, 6).toString(),
+        txHash: payment.tx_hash,
+        metadata: { reason: 'bridge_order_cancelled', provider: 'deBridge' },
+      });
     }
     // Otherwise keep polling in next cycle.
   } catch (err) {

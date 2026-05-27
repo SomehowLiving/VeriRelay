@@ -13,6 +13,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../index';
 import type { Payment, PaymentStatus, AddressPoolEntry } from '../schema';
+import { appendLedgerEvent } from './ledger';
+import { parseDecimalUnits } from '../../utils/decimal';
 
 // ---------------------------------------------------------------------------
 // Payments
@@ -65,6 +67,25 @@ export function createPayment(params: CreatePaymentParams): Payment {
       SET status = 'in_use', payment_id = ?, last_used_at = ?
       WHERE idx = ?
     `).run(id, now, params.addressIndex);
+
+    appendLedgerEvent({
+      eventType: 'payment.created',
+      actor: 'relay',
+      refType: 'payment',
+      refId: id,
+      chain: 'tron',
+      asset: 'USDT',
+      amount: params.amountDue,
+      amountUnits: parseDecimalUnits(params.amountDue, 6).toString(),
+      toAddress: params.address,
+      metadata: {
+        developerId: params.developerId,
+        orderId: params.orderId,
+        addressIndex: params.addressIndex,
+        amountNet: params.amountNet,
+        expiresAt: params.expiresAt,
+      },
+    });
   });
 
   insert();
@@ -164,6 +185,13 @@ export function expireOldPayments(): number {
 
     for (const row of toExpire) {
       db.prepare(`UPDATE payments SET status = 'expired' WHERE id = ?`).run(row.id);
+      appendLedgerEvent({
+        eventType: 'payment.expired',
+        actor: 'scheduler',
+        refType: 'payment',
+        refId: row.id,
+        metadata: { addressIndex: row.address_index },
+      });
       releaseAddress(row.address_index);
     }
 

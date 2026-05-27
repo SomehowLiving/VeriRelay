@@ -27,7 +27,8 @@
  */
 
 import type { FastifyRequest, FastifyReply, preHandlerHookHandler } from 'fastify';
-import { parseDecimalUnits } from '../../utils/decimal';
+import { formatDecimalUnits, parseDecimalUnits } from '../../utils/decimal';
+import { appendLedgerEvent } from '../../db/queries/ledger';
 
 // USDC on Base — the standard x402 payment token
 const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
@@ -110,6 +111,23 @@ export function createX402Gate(config: X402GateConfig): preHandlerHookHandler {
         return;
       }
 
+      appendLedgerEvent({
+        eventType: 'x402.verified',
+        actor: 'x402',
+        refType: 'x402',
+        refId: request.id,
+        chain: config.network,
+        asset: config.currency,
+        amount: formatDecimalUnits(BigInt(result.value ?? '0'), 6),
+        amountUnits: result.value ?? null,
+        fromAddress: result.from ?? null,
+        toAddress: await getAgentBaseAddress(),
+        metadata: {
+          resource: request.url,
+          method: request.method,
+          settlementStatus: 'authorization_verified_not_settled',
+        },
+      });
       request.log.info('[x402] Payment verified — from %s, amount %s', result.from, result.value);
     } catch (err) {
       request.log.error({ err }, '[x402] Payment verification error.');

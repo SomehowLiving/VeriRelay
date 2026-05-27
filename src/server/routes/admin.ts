@@ -23,6 +23,8 @@ import path from 'path';
 import type { FastifyInstance, FastifyPluginOptions, FastifyRequest, FastifyReply } from 'fastify';
 import { getLogs, dbLog } from '../../db/logger';
 import type { LogCategory } from '../../db/logger';
+import { getLedgerEvents } from '../../db/queries/ledger';
+import type { LedgerEventType, LedgerEvent } from '../../db/schema';
 import { checkAll } from '../../monitoring/anomaly';
 import { handleAnomaly } from '../../agent/decisionLayer';
 import { runBoardMeeting, assembleBoardMeetingContext, buildBoardMeetingPrompt } from '../../agent/boardMeeting';
@@ -88,6 +90,29 @@ export async function adminRoutes(
     return getLogs({
       category: category as LogCategory | undefined,
       level: level as 'info' | 'warn' | 'error' | undefined,
+      since,
+      limit: limit ? parseInt(limit, 10) : 100,
+    });
+  });
+
+  // ---- GET /admin/ledger ---------------------------------------------------
+  /**
+   * Returns immutable ledger events, newest first.
+   * Query params: refType, refId, eventType, since (ISO), limit (default 100)
+   */
+  fastify.get('/ledger', async (request) => {
+    const { refType, refId, eventType, since, limit } = request.query as {
+      refType?: LedgerEvent['ref_type'];
+      refId?: string;
+      eventType?: LedgerEventType;
+      since?: string;
+      limit?: string;
+    };
+
+    return getLedgerEvents({
+      refType,
+      refId,
+      eventType,
       since,
       limit: limit ? parseInt(limit, 10) : 100,
     });

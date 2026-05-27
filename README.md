@@ -24,6 +24,7 @@ The immediate goal is not maximum autonomy. The immediate goal is to make the re
 
 - Fastify API for developer registration, payment creation, payment status, admin operations, and internal agent tools.
 - SQLite persistence for developers, payments, address pool entries, confirmations, metrics, settings, logs, and experiments.
+- Immutable ledger events for payment creation, detection, confirmation, forwarding, expiration, bridge transitions, and x402 verification.
 - HD-derived TRON deposit address pool from a single BIP-39 seed phrase.
 - TRON monitor that polls active deposit addresses, detects USDT, tracks confirmations, sponsors energy, and forwards payouts.
 - Optional Base payout path through cross-chain bridging.
@@ -41,13 +42,13 @@ This repo is a serious prototype, not production-ready custody software. The nex
 
 Priority work:
 
-1. **Ledger-first accounting** — add immutable ledger rows for inbound transfers, relay fees, sponsorship costs, outbound payouts, bridge orders, Aave actions, failed attempts, and retries.
+1. **Ledger-first accounting** — extend immutable ledger rows to sponsorship costs, Aave actions, agent tool calls, webhook delivery, and retry attempts.
 2. **Strict money math everywhere** — continue replacing floating point amount handling with bigint/decimal-safe helpers.
 3. **x402 settlement verification** — make API-fee settlement explicit, testable, and recorded before paid endpoints proceed.
 4. **Payment state hardening** — track outbound tx hashes separately from inbound tx hashes and bridge order IDs.
 5. **Agent guardrails** — add dry-run mode, hard spend limits, policy checks, and optional human approval for capital-moving actions.
 6. **Operational security** — hash API keys, strengthen admin/internal auth, add webhook delivery persistence, and define key-management boundaries.
-7. **End-to-end tests** — cover registration, idempotent payment creation, address reuse, expiration, webhook signing, and monitor state transitions.
+7. **End-to-end tests** — cover registration, idempotent payment creation, address reuse, expiration, webhook signing, ledger events, and monitor state transitions.
 
 ---
 
@@ -208,11 +209,19 @@ Admin routes require `X-Admin-Key` when `ADMIN_API_KEY` is set.
 ```text
 GET  /admin/status
 GET  /admin/logs
+GET  /admin/ledger
 GET  /admin/memory
 POST /admin/board-meeting
 POST /admin/anomaly-check
 POST /admin/trigger-tool
 POST /admin/trigger-anomaly/:type
+```
+
+Ledger queries support `refType`, `refId`, `eventType`, `since`, and `limit` query params. For example:
+
+```text
+GET /admin/ledger?refType=payment&refId=<payment-id>
+GET /admin/ledger?eventType=payment.forwarded&limit=20
 ```
 
 ---

@@ -213,6 +213,34 @@ export interface MetricsDaily {
   wallet_balance_usdc: string;
 }
 
+export type LedgerEventType =
+  | 'payment.created'
+  | 'payment.detected'
+  | 'payment.confirmed'
+  | 'payment.forwarded'
+  | 'payment.expired'
+  | 'payment.failed'
+  | 'bridge.initiated'
+  | 'bridge.fulfilled'
+  | 'x402.verified';
+
+export interface LedgerEvent {
+  id: string;
+  created_at: string;
+  event_type: LedgerEventType;
+  actor: 'relay' | 'monitor' | 'agent' | 'scheduler' | 'x402';
+  ref_type: 'payment' | 'bridge' | 'x402' | 'capital' | 'system';
+  ref_id: string | null;
+  chain: string | null;
+  asset: string | null;
+  amount: string | null;
+  amount_units: string | null;
+  from_address: string | null;
+  to_address: string | null;
+  tx_hash: string | null;
+  metadata: string | null;
+}
+
 // ---------------------------------------------------------------------------
 // SQL CREATE statements (all idempotent via IF NOT EXISTS)
 // ---------------------------------------------------------------------------
@@ -340,6 +368,35 @@ export const CREATE_AGENT_LOGS = `
   )
 `;
 
+export const CREATE_LEDGER_EVENTS = `
+  CREATE TABLE IF NOT EXISTS ledger_events (
+    id            TEXT PRIMARY KEY,
+    created_at    TEXT NOT NULL,
+    event_type    TEXT NOT NULL,
+    actor         TEXT NOT NULL,
+    ref_type      TEXT NOT NULL,
+    ref_id        TEXT,
+    chain         TEXT,
+    asset         TEXT,
+    amount        TEXT,
+    amount_units  TEXT,
+    from_address  TEXT,
+    to_address    TEXT,
+    tx_hash       TEXT,
+    metadata      TEXT
+  )
+`;
+
+export const CREATE_LEDGER_REF_INDEX = `
+  CREATE INDEX IF NOT EXISTS idx_ledger_events_ref
+  ON ledger_events (ref_type, ref_id, created_at)
+`;
+
+export const CREATE_LEDGER_TYPE_INDEX = `
+  CREATE INDEX IF NOT EXISTS idx_ledger_events_type
+  ON ledger_events (event_type, created_at)
+`;
+
 /** All CREATE statements in dependency order (referenced tables first). */
 export const ALL_SCHEMA_STATEMENTS = [
   CREATE_DEVELOPERS,
@@ -352,4 +409,7 @@ export const ALL_SCHEMA_STATEMENTS = [
   CREATE_METRICS_DAILY,
   CREATE_SETTINGS,
   CREATE_AGENT_LOGS,
+  CREATE_LEDGER_EVENTS,
+  CREATE_LEDGER_REF_INDEX,
+  CREATE_LEDGER_TYPE_INDEX,
 ] as const;
